@@ -73,6 +73,15 @@ io.on('connection', (socket) => {
         }
     });
 
+    // Host ends the game - broadcast to all in room
+    socket.on('endGame', ({ roomId }) => {
+        if (roomId && rooms[roomId]) {
+            console.log(`[Server] Game ended in room ${roomId}`);
+            io.to(roomId).emit('gameEnded');
+            delete rooms[roomId]; // clean up room state
+        }
+    });
+
     socket.on('disconnect', () => {
         console.log('Client disconnected:', socket.id);
         // Clean up rooms if needed (optional for now, might be complex if host drops temporarily)

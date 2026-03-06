@@ -9,9 +9,31 @@ import { TradeModal } from './components/TradeModal'
 import { JoinScreen } from './components/JoinScreen'
 import { useEffect } from 'react';
 
-// "/board" - The Host Strategy
+// ===== Game Over Screen =====
+const GameOverScreen = ({ isHost }: { isHost: boolean }) => (
+  <div className="flex flex-col items-center justify-center h-screen bg-gray-900 text-white p-4 text-center">
+    <div className="text-6xl mb-6">🏆</div>
+    <h1 className="text-4xl font-bold mb-4 text-yellow-400">ゲーム終了</h1>
+    <p className="text-gray-400 mb-8">
+      {isHost ? 'ゲームを終了しました。' : 'ホストがゲームを終了しました。'}
+    </p>
+    <a
+      href={isHost ? '/board' : '/join'}
+      onClick={() => { if (isHost) sessionStorage.removeItem('monopoly_host_room_id'); }}
+      className="bg-blue-600 hover:bg-blue-500 text-white font-bold py-3 px-8 rounded-lg transition-colors"
+    >
+      {isHost ? 'もう一度プレイ' : 'ルーム選択に戻る'}
+    </a>
+  </div>
+);
+
+// ===== "/board" - The Host Strategy =====
 const BoardScreen = () => {
-  const { isGameStarted } = useGame();
+  const { isGameStarted, isGameOver, endGame } = useGame();
+
+  if (isGameOver) {
+    return <GameOverScreen isHost={true} />;
+  }
 
   if (!isGameStarted) {
     return <SetupScreen />;
@@ -23,15 +45,27 @@ const BoardScreen = () => {
         <Board />
       </div>
       <div className="w-96 bg-gray-800 p-4 border-l border-gray-700 flex flex-col gap-4">
-        {/* On the big screen, we might show all players' info or general status, but for now we'll keep PlayerInfo (maybe tweaked later) */}
         <PlayerInfo />
         <TradeModal currentPlayerId={0} />
+        {/* End Game Button */}
+        <div className="mt-auto pt-4 border-t border-gray-700">
+          <button
+            onClick={() => {
+              if (window.confirm('ゲームを終了しますか？全員の画面に終了が通知されます。')) {
+                endGame();
+              }
+            }}
+            className="w-full py-2 bg-red-800 hover:bg-red-700 text-white font-bold rounded-lg border border-red-600 transition-colors"
+          >
+            🚩 ゲームを終了する
+          </button>
+        </div>
       </div>
     </div>
   );
 };
 
-// "/player/:id" - The Player Strategy
+// ===== "/player/:id" - The Player Strategy =====
 const PlayerScreenWrapper = () => {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
@@ -49,7 +83,7 @@ const PlayerScreenWrapper = () => {
 };
 
 const PlayerScreen = ({ id, roomIdParam }: { id?: string, roomIdParam: string }) => {
-  const { isGameStarted, joinRoom, roomId, roomError, isConnected } = useGame();
+  const { isGameStarted, joinRoom, roomId, roomError, isConnected, isGameOver } = useGame();
 
   // Attempt to join the room on mount or when connection becomes available
   useEffect(() => {
@@ -57,6 +91,10 @@ const PlayerScreen = ({ id, roomIdParam }: { id?: string, roomIdParam: string })
       joinRoom(roomIdParam);
     }
   }, [isConnected, roomId, roomIdParam, joinRoom]);
+
+  if (isGameOver) {
+    return <GameOverScreen isHost={false} />;
+  }
 
   if (roomError) {
     return (

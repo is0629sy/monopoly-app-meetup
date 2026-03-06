@@ -53,6 +53,8 @@ interface GameContextType extends GameState {
     joinRoom: (id: string) => void;
     isConnected: boolean;
     serverIp: string | null;
+    isGameOver: boolean;
+    endGame: () => void;
 }
 
 const GameContext = createContext<GameContextType | undefined>(undefined);
@@ -98,6 +100,13 @@ export const GameProvider: React.FC<GameProviderProps> = ({ children, isHost = f
     const [roomError, setRoomError] = useState<string | null>(null);
     const [isConnected, setIsConnected] = useState(socket.connected);
     const [serverIp, setServerIp] = useState<string | null>(null);
+    const [isGameOver, setIsGameOver] = useState(false);
+
+    // Session persistence key for host
+    const SESSION_KEY = 'monopoly_host_room_id';
+    // For host reconnect: track if we have loaded state from server
+    // If savedRoomId exists, we expect a stateUpdated before we start syncing
+    const isRestoringRef = React.useRef<boolean>(isHost && !!sessionStorage.getItem('monopoly_host_room_id'));
 
     const isClient = !isHost;
 
@@ -110,30 +119,42 @@ export const GameProvider: React.FC<GameProviderProps> = ({ children, isHost = f
         const onConnect = () => setIsConnected(true);
         const onDisconnect = () => setIsConnected(false);
         const onServerIp = (ip: string) => setServerIp(ip);
+        const onGameEnded = () => {
+            setIsGameOver(true);
+            if (isHost) sessionStorage.removeItem(SESSION_KEY);
+        };
 
         socket.on('connect', onConnect);
         socket.on('disconnect', onDisconnect);
         socket.on('serverIp', onServerIp);
+        socket.on('gameEnded', onGameEnded);
 
         return () => {
             socket.off('connect', onConnect);
             socket.off('disconnect', onDisconnect);
             socket.off('serverIp', onServerIp);
+            socket.off('gameEnded', onGameEnded);
         };
-    }, []);
+    }, [isHost]);
 
     useEffect(() => {
         if (isHost && isConnected) {
-            // Generate a random 4-character room ID if not exists
-            const generateRoomId = () => Math.random().toString(36).substring(2, 6).toUpperCase();
-            const newRoomId = roomId || generateRoomId(); // Reuse if exists
-            if (!roomId) setRoomId(newRoomId);
+            // Restore from sessionStorage if a game was already in progress
+            const savedRoomId = sessionStorage.getItem(SESSION_KEY);
+            const newRoomId = savedRoomId || roomId || Math.random().toString(36).substring(2, 6).toUpperCase();
+            if (!roomId) {
+                setRoomId(newRoomId);
+                sessionStorage.setItem(SESSION_KEY, newRoomId);
+            }
             socket.emit('joinRoom', { roomId: newRoomId, isHost: true });
         }
-    }, [isHost, isConnected]); // Remove roomId from deps to avoid loop if using setRoomId
+    }, [isHost, isConnected]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
         if (isHost && roomId) {
+            // Don't sync until we've had a chance to restore state from server
+            // This prevents overwriting saved state with fresh empty state on reload
+            if (isRestoringRef.current) return;
             const state = { players, isGameStarted, board, currentPlayerIndex, dice, isRolling, doublesCount, housesBuiltThisTurn, auctionState, propertiesBoughtThisTurn, drawnCard, isCardModalOpen, rentMultiplier, debtState, tradeState };
             console.log(`[Host] Emitting syncState to room ${roomId}, isGameStarted:`, isGameStarted);
             socket.emit('syncState', { roomId, state });
@@ -159,34 +180,44 @@ export const GameProvider: React.FC<GameProviderProps> = ({ children, isHost = f
         }, 3000);
     };
 
-    useEffect(() => {
-        if (!isHost) {
-            console.log(`[Player] Setting up stateUpdated listener`);
-            const handleStateUpdate = (state: any) => {
-                console.log(`[Player] Received stateUpdated payload:`, state);
-                if (!state) return;
-                setPlayers(state.players);
-                setIsGameStarted(state.isGameStarted);
-                setBoard(state.board);
-                setCurrentPlayerIndex(state.currentPlayerIndex);
-                setDice(state.dice);
-                setIsRolling(state.isRolling);
-                setDoublesCount(state.doublesCount);
-                setHousesBuiltThisTurn(state.housesBuiltThisTurn);
-                setAuctionState(state.auctionState);
-                setPropertiesBoughtThisTurn(state.propertiesBoughtThisTurn);
-                setDrawnCard(state.drawnCard);
-                setIsCardModalOpen(state.isCardModalOpen);
-                setRentMultiplier(state.rentMultiplier);
-                setDebtState(state.debtState);
-                setTradeState(state.tradeState);
-            };
-            socket.on('stateUpdated', handleStateUpdate);
-            return () => {
-                console.log(`[Player] Cleaning up stateUpdated listener`);
-                socket.off('stateUpdated', handleStateUpdate);
-            };
+    const endGame = () => {
+        if (isHost && roomId) {
+            socket.emit('endGame', { roomId });
+            setIsGameOver(true);
+            sessionStorage.removeItem(SESSION_KEY);
         }
+    };
+
+    useEffect(() => {
+        // Both host (on reconnect) and player always listen for stateUpdated
+        const handleStateUpdate = (state: any) => {
+            if (!state) return;
+            if (isHost) console.log('[Host] Received stateUpdated from server (reconnect restore)');
+            else console.log('[Player] Received stateUpdated payload:', state);
+            setPlayers(state.players);
+            setIsGameStarted(state.isGameStarted);
+            setBoard(state.board);
+            setCurrentPlayerIndex(state.currentPlayerIndex);
+            setDice(state.dice);
+            setIsRolling(state.isRolling);
+            setDoublesCount(state.doublesCount);
+            setHousesBuiltThisTurn(state.housesBuiltThisTurn);
+            setAuctionState(state.auctionState);
+            setPropertiesBoughtThisTurn(state.propertiesBoughtThisTurn);
+            setDrawnCard(state.drawnCard);
+            setIsCardModalOpen(state.isCardModalOpen);
+            setRentMultiplier(state.rentMultiplier);
+            setDebtState(state.debtState);
+            setTradeState(state.tradeState);
+            // Once restored, allow the host to sync again
+            if (isHost && isRestoringRef.current) {
+                isRestoringRef.current = false;
+            }
+        };
+        socket.on('stateUpdated', handleStateUpdate);
+        return () => {
+            socket.off('stateUpdated', handleStateUpdate);
+        };
     }, [isHost]);
     // --- END SOCKET LOGIC ---
 
@@ -1218,7 +1249,9 @@ export const GameProvider: React.FC<GameProviderProps> = ({ children, isHost = f
         roomError,
         joinRoom,
         isConnected,
-        serverIp
+        serverIp,
+        isGameOver,
+        endGame
     };
 
     return (
